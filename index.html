@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GST ITC Eligibility &amp; Mismatch Analyzer — VisionQuantech</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:940px;margin:0 auto;padding:24px 16px;color:#111;line-height:1.5}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin-top:28px}
+p.sub{color:#555;margin:0 0 20px}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input[type=text],input[type=number],input[type=date],textarea,select{width:100%;padding:9px 10px;border:1px solid #bbb;border-radius:6px;font:inherit;box-sizing:border-box}
+textarea{min-height:110px;font-family:ui-monospace,monospace;font-size:13px}small{color:#666;font-weight:400}
+button{padding:10px 18px;border:0;border-radius:6px;background:#111;color:#fff;font:inherit;cursor:pointer;margin:12px 8px 0 0}
+button.secondary{background:#eee;color:#111}
+#status{color:#555;margin-top:10px}
+.card{border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:14px 0}
+.err{color:#b00020;white-space:pre-wrap}.note{color:#555;font-size:14px}
+.ok{color:#0a6b2d}.bad{color:#b00020}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border:1px solid #ddd;padding:6px 8px;text-align:left;font-size:13px}
+th{background:#f5f5f5}td.num,th.num{text-align:right}
+label.inline{display:inline-block;font-weight:400;margin:6px 14px 6px 0}
+.saved{border-top:1px solid #ddd;margin-top:24px;padding-top:8px}
+</style>
+</head>
+<body>
+<h1>GST ITC Eligibility &amp; Mismatch Analyzer</h1>
+<p class="sub">Paste your books purchase rows and your GSTR-2B rows. The analyzer flags missing-in-2B, value/tax mismatches, Sec 17(5) blocked credits, Sec 16(4) time-barred credit, and invoices without a GSTIN — and totals eligible vs ineligible ITC. Nothing is uploaded; everything runs in this page.</p>
+<form id="f" onsubmit="calc();return false;">
+<label>Today (for the Sec 16(4) deadline check) <input type="date" id="today"></label>
+<label>Books purchase rows * <small>one per line: GSTIN, invoice no, date YYYY-MM-DD, taxable, tax, category (optional). Example: 27ABCDE1234F1Z5, INV-101, 2026-04-15, 100000, 18000, </small><textarea id="books">27ABCDE1234F1Z5, INV-101, 2026-04-15, 100000, 18000,
+27ABCDE1234F1Z5, INV-102, 2026-05-02, 50000, 9000, motor vehicle
+, INV-103, 2026-05-10, 20000, 3600,</textarea></label>
+<label>GSTR-2B rows * <small>same format (GSTIN, invoice no, date, taxable, tax)</small><textarea id="gstr2b">27ABCDE1234F1Z5, INV-101, 2026-04-15, 100000, 18000,
+27ABCDE1234F1Z5, INV-102, 2026-05-02, 48000, 8640, motor vehicle</textarea></label>
+<label>Blocked credits u/s 17(5) — tick the categories that apply to your purchases</label>
+<div id="blocked"></div>
+<button type="submit">Analyze</button>
+<button type="button" class="secondary" id="savebtn" style="display:none" onclick="save()">Save result</button>
+<button type="button" class="secondary" onclick="exportCSV()">Export CSV</button>
+<button type="button" class="secondary" onclick="exportJSON()">Export JSON</button>
+</form>
+<p id="status"></p>
+<div id="out"></div>
+<div class="saved"><h2>Saved results</h2><ul id="saved"></ul></div>
+<script>
+var BLOCKED=["motor vehicle","food and beverages / outdoor catering","beauty treatment / health services / cosmetic surgery","club / health / fitness centre membership","life / health insurance","travel benefits to employees (vacation)","works contract — immovable property","personal use","goods lost / stolen / destroyed / written off","gifts / free samples","non-business use"];
+document.getElementById("blocked").innerHTML=BLOCKED.map(function(c){return '<label class="inline"><input type="checkbox" value="'+esc(c)+'"'+(c==="motor vehicle"?" checked":"")+'> '+esc(c)+'</label>';}).join("");
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+function inr(n){return "Rs "+Number(n||0).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2});}
+function parseRows(text){var out=[];text.split("\n").forEach(function(line){line=line.trim();if(!line)return;var p=line.split(",").map(function(x){return x.trim();});out.push({gstin:(p[0]||"").toUpperCase(),invoice:p[1]||"",date:p[2]||"",taxable:parseFloat(p[3])||0,tax:parseFloat(p[4])||0,category:(p[5]||"").toLowerCase()});});return out;}
+function deadline(dateStr){var d=new Date(dateStr+"T00:00:00");var fyEnd=d.getMonth()>=3?new Date(d.getFullYear()+1,2,31):new Date(d.getFullYear(),2,31);return new Date(fyEnd.getFullYear(),10,30);}
+var lastResult=null;
+function calc(){
+  var st=document.getElementById("status");
+  var todayVal=document.getElementById("today").value;
+  var today=todayVal?new Date(todayVal+"T00:00:00"):new Date();
+  var books=parseRows(document.getElementById("books").value);
+  var b2=parseRows(document.getElementById("gstr2b").value);
+  if(!books.length){st.textContent="Enter at least one books row.";st.className="err";return;}
+  var blocked=new Set();document.querySelectorAll("#blocked input:checked").forEach(function(c){blocked.add(c.value.toLowerCase());});
+  var map={};b2.forEach(function(r){map[r.gstin+"|"+r.invoice]=r;});
+  var GSTIN=/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+  var eligible=0,ineligible=0,rows=[];
+  books.forEach(function(b){
+    var flags=[];var m=map[b.gstin+"|"+b.invoice];
+    if(!b.gstin)flags.push("missing supplier GSTIN — ITC not supportable (Sec 16(2))");
+    else if(!GSTIN.test(b.gstin))flags.push("supplier GSTIN format invalid");
+    if(!m)flags.push("missing in GSTR-2B — do not claim until it appears");
+    else{if(Math.abs(m.taxable-b.taxable)>0.5)flags.push("taxable mismatch: books "+inr(b.taxable)+" vs 2B "+inr(m.taxable));if(Math.abs(m.tax-b.tax)>0.5)flags.push("tax mismatch: books "+inr(b.tax)+" vs 2B "+inr(m.tax));}
+    if(b.category&&blocked.has(b.category))flags.push("blocked credit u/s 17(5): "+b.category);
+    var dl=deadline(b.date);
+    if(today>dl)flags.push("time-barred u/s 16(4): ITC deadline was "+dl.toISOString().slice(0,10));
+    var ok=flags.length===0;if(ok)eligible+=b.tax;else ineligible+=b.tax;
+    rows.push({gstin:b.gstin,invoice:b.invoice,date:b.date,taxable:b.taxable,tax:b.tax,flags:flags,eligible:ok,sec16_deadline:dl.toISOString().slice(0,10),in_2b:!!m});
+  });
+  lastResult={title:"GST ITC eligibility & mismatch analysis",today:today.toISOString().slice(0,10),rows:rows,eligible_itc:Math.round(eligible*100)/100,ineligible_itc:Math.round(ineligible*100)/100,total_itc_claimed:Math.round((eligible+ineligible)*100)/100,books_count:books.length,matched_count:rows.filter(function(r){return r.in_2b;}).length};
+  var r=lastResult,h='<div class="card"><h2>'+esc(r.title)+'</h2><p>Today: '+esc(r.today)+' | Books rows: '+r.books_count+' | Matched in 2B: '+r.matched_count+'</p><p>Eligible ITC: <b class="ok">'+inr(r.eligible_itc)+'</b> | Ineligible ITC: <b class="bad">'+inr(r.ineligible_itc)+'</b> | Total claimed: '+inr(r.total_itc_claimed)+'</p><table><tr><th>GSTIN</th><th>Invoice</th><th>Date</th><th class="num">Tax</th><th>Result</th></tr>';
+  r.rows.forEach(function(x){h+='<tr><td>'+esc(x.gstin||"(none)")+'</td><td>'+esc(x.invoice)+'</td><td>'+esc(x.date)+'</td><td class="num">'+inr(x.tax)+'</td><td>'+(x.eligible?'<span class="ok">ELIGIBLE</span>':'<span class="bad">'+esc(x.flags.join("; "))+'</span>')+'</td></tr>';});
+  h+='</table><p class="note">Rules: Sec 16(2) — ITC needs a tax invoice, receipt of goods/services, tax paid to government, return furnished. Sec 16(4) — ITC time-barred after 30 Nov of the FY following the invoice FY (or annual-return date, whichever earlier). Sec 17(5) — blocked credits: motor vehicles, food/beverages, personal use, gifts, works contract for immovable property, etc. A purchase missing from GSTR-2B should not be claimed until it appears / is reconciled.</p></div>';
+  document.getElementById("out").innerHTML=h;st.textContent="";st.className="";
+  document.getElementById("savebtn").style.display="";
+  try{localStorage.setItem("gst-itc-analyzer-last",JSON.stringify({books:document.getElementById("books").value,gstr2b:document.getElementById("gstr2b").value}));}catch(e){}
+}
+function download(name,content,type){var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([content],{type:type}));a.download=name;a.click();}
+function exportCSV(){if(!lastResult){alert("Analyze first.");return;}var csv="gstin,invoice,date,tax,eligible,flags\n"+lastResult.rows.map(function(r){return [r.gstin,r.invoice,r.date,r.tax,r.eligible?"yes":"no",'"'+r.flags.join("; ").replace(/"/g,'""')+'"'].join(",");}).join("\n");download("gst-itc-analysis.csv",csv,"text/csv");}
+function exportJSON(){if(!lastResult){alert("Analyze first.");return;}download("gst-itc-analysis.json",JSON.stringify(lastResult,null,2),"application/json");}
+async function save(){if(!lastResult)return;try{var r=await fetch("/api/save",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({result:lastResult})});var j=await r.json();document.getElementById("status").textContent=r.ok?("Saved: "+j.id):("Save failed: "+(j.error||r.status));loadSaved();}catch(e){document.getElementById("status").textContent="Save needs the local server (python3 app.py). Result is still shown above.";}}
+async function loadSaved(){try{var r=await fetch("/api/items");var j=await r.json();document.getElementById("saved").innerHTML=(j.items||[]).map(function(i){return "<li>"+esc(i.title)+" — "+esc(i.id)+"</li>";}).join("")||"<li>No saved results yet.</li>";}catch(e){document.getElementById("saved").innerHTML="<li>Saved list needs the local server.</li>";}}
+loadSaved();
+try{var prev=JSON.parse(localStorage.getItem("gst-itc-analyzer-last")||"null");if(prev){document.getElementById("books").value=prev.books;document.getElementById("gstr2b").value=prev.gstr2b;}}catch(e){}
+</script>
+</body>
+</html>
