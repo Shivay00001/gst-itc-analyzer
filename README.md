@@ -1,5 +1,7 @@
 # GST ITC Eligibility & Mismatch Analyzer
 
+Built by [VisionQuantech](https://visionquantech.com) — AI agents, apps & tools for small businesses.
+
 Books purchase rows + GSTR-2B rows (supplier GSTIN, invoice no, date, taxable, tax) -> flags: missing in 2B, value/tax mismatch, blocked credits u/s 17(5) (user-selectable categories), time-barred (Sec 16(4): 30 Nov of next FY), invoice without GSTIN. Shows eligible vs ineligible ITC totals.
 
 ## Run
